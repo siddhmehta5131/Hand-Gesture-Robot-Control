@@ -21,7 +21,7 @@ import numpy as np
 
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import Point
+from geometry_msgs.msg import Pose
 from std_msgs.msg import Float64MultiArray, String
 
 import roboticstoolbox as rtb
@@ -54,7 +54,7 @@ class PandaControllerNode(Node):
 
         # ----- Subscribers -----
         self.create_subscription(
-            Point, '/target_position', self._target_cb, 10)
+            Pose, '/target_position', self._target_cb, 10)
         self.create_subscription(
             String, '/gripper_cmd', self._gripper_cb, 10)
 
@@ -74,16 +74,16 @@ class PandaControllerNode(Node):
     # ------------------------------------------------------------------
     # Callbacks
     # ------------------------------------------------------------------
-    def _target_cb(self, msg: Point):
+    def _target_cb(self, msg: Pose):
         """Receive target position, solve IK, and publish joint commands."""
-        target_x = msg.x
-        target_y = msg.y
-        # msg.z carries the hand_angle but we enforce fixed orientation
-        # so it is logged but not used for the EE rotation.
+        target_x = msg.position.x
+        target_y = msg.position.y
+        target_z = msg.position.z
+        hand_angle = msg.orientation.w
 
         # Build desired SE3 pose
-        # Apply the hand angle (msg.z) as a Yaw rotation (Rz) around the world Z-axis
-        T_desired = SE3(target_x, target_y, self.FIXED_Z) * SE3.Rz(msg.z) * self.ee_orientation
+        # Apply the hand angle as a Yaw rotation (Rz) around the world Z-axis
+        T_desired = SE3(target_x, target_y, target_z) * SE3.Rz(hand_angle) * self.ee_orientation
 
         # Solve IK with Levenberg-Marquardt, seeded from last solution
         sol = self.panda.ikine_LM(
@@ -99,7 +99,7 @@ class PandaControllerNode(Node):
         else:
             self.get_logger().warn(
                 f'IK failed for target ({target_x:.3f}, {target_y:.3f}, '
-                f'{self.FIXED_Z}).  Keeping previous joints.')
+                f'{target_z:.3f}).  Keeping previous joints.')
 
     def _gripper_cb(self, msg: String):
         """Receive gripper command and republish joint commands with

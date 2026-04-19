@@ -41,7 +41,7 @@ import time
 
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import Point
+from geometry_msgs.msg import Pose
 from std_msgs.msg import String
 
 # ---------------------------------------------------------------------------
@@ -75,22 +75,24 @@ HAND_CONNECTIONS = mpv.HandLandmarksConnections.HAND_CONNECTIONS
 PINCH_THRESHOLD_RATIO = 0.07
 
 # ---------------------------------------------------------------------------
-# Coordinate transform
+# Coordinate transform (Updated for 3D)
 # ---------------------------------------------------------------------------
-def pixel_to_coord(px, py, frame_w, frame_h):
+def pixel_to_coord_3d(px, py, world_landmarks, frame_w, frame_h):
     # Convert raw pixels to 0.0 -> 1.0 percentages
     norm_x = px / frame_w
     norm_y = py / frame_h
 
-    # X-Axis (Depth): Pushing your hand UP the screen pushes the robot FORWARD.
-    # Maps the screen height to a safe distance: 0.3m (close) to 0.7m (far)
+    # X-Axis (Robot Depth): Pushing hand UP screen pushes robot FORWARD.
     robot_x = 0.3 + ((1.0 - norm_y) * 0.4)
 
     # Y-Axis (Side-to-Side): Moving hand left/right moves robot left/right.
-    # Maps screen width to -0.4m (right) to +0.4m (left)
     robot_y = (0.5 - norm_x) * 0.8
+    
+    # Z-Axis (Real-time Depth): Metric depth from World Landmarks (Wrist index 0)
+    # This varies dynamically based on proximity to the camera.
+    robot_z = world_landmarks[0].z
 
-    return round(robot_x, 4), round(robot_y, 4)
+    return round(robot_x, 4), round(robot_y, 4), round(robot_z, 4)
 
 # ---------------------------------------------------------------------------
 # Hand angle (theta)
@@ -119,13 +121,11 @@ def get_actuator_mode(lm_list, frame_w, frame_h):
     return "CLOSED" if dist < PINCH_THRESHOLD_RATIO * min(frame_w, frame_h) else "OPEN"
 
 # ---------------------------------------------------------------------------
-# Annotate (hand tracking window)
+# Annotate (Updated for 3D HUD)
 # ---------------------------------------------------------------------------
-def annotate_frame(frame, lm_list, coord_x, coord_y, hand_angle_deg, actuator_mode):
+def annotate_frame(frame, lm_list, coord_x, coord_y, coord_z, hand_angle_deg, actuator_mode):
     h, w   = frame.shape[:2]
     aspect = w / h
-
-    # Mirror display
     frame = cv2.flip(frame, 1)
 
     # Mirror landmarks for drawing
@@ -138,44 +138,29 @@ def annotate_frame(frame, lm_list, coord_x, coord_y, hand_angle_deg, actuator_mo
         connection_drawing_spec=mpv.drawing_styles.get_default_hand_connections_style(),
     )
 
-    # Wrist circle
+    # Wrist circle (Color changes with Depth)
+    z_visual = int(max(0, min(255, (coord_z + 0.1) * 1275)))
+    wrist_color = (255 - z_visual, 255, z_visual)
+    
     wx = int((1.0 - lm_list[0].x) * w)
     wy = int(lm_list[0].y * h)
-    cv2.circle(frame, (wx, wy), 10, (0, 255, 255), -1)
+    cv2.circle(frame, (wx, wy), 10, wrist_color, -1)
     cv2.circle(frame, (wx, wy), 10, (255, 255, 255), 2)
 
-    # Axes
-    ox, oy = w // 2, h - 1
-    al = 80
-    cv2.arrowedLine(frame, (ox, oy), (ox, oy - al), (0, 255, 0), 2, tipLength=0.25)
-    cv2.putText(frame, "Y", (ox + 6, oy - al), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 0), 1)
-    cv2.arrowedLine(frame, (ox, oy), (ox + al, oy), (0, 130, 255), 2, tipLength=0.25)
-    cv2.putText(frame, "X", (ox + al + 4, oy - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 130, 255), 1)
-    cv2.circle(frame, (ox, oy), 5, (255, 255, 255), -1)
-    cv2.putText(frame, "O(0,0)", (ox - 52, oy - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (255, 255, 255), 1)
-    cv2.line(frame, (wx, wy), (wx, oy), (180, 180, 180), 1, cv2.LINE_AA)
-
-    # Corner labels
-    hx = round(aspect / 2, 3)
-    cf, cs, cc = cv2.FONT_HERSHEY_SIMPLEX, 0.33, (140, 140, 140)
-    cv2.putText(frame, f"({-hx}, 0)",  (4, h - 4),      cf, cs, cc, 1)
-    cv2.putText(frame, f"({hx}, 0)",   (w - 90, h - 4), cf, cs, cc, 1)
-    cv2.putText(frame, f"({-hx}, 1)", (4, 13),          cf, cs, cc, 1)
-    cv2.putText(frame, f"({hx}, 1)",  (w - 84, 13),     cf, cs, cc, 1)
-
     # HUD
-    pw, ph = 305, 140
+    pw, ph = 305, 160
     panel = frame.copy()
     cv2.rectangle(panel, (8, 8), (8 + pw, 8 + ph), (10, 10, 10), -1)
     cv2.addWeighted(panel, 0.60, frame, 0.40, 0, frame)
     cv2.rectangle(frame, (8, 8), (8 + pw, 8 + ph), (70, 70, 70), 1)
     font = cv2.FONT_HERSHEY_SIMPLEX
-    cv2.putText(frame, "HAND TRACKING (uniform grid)", (16, 30),  font, 0.46, (0, 210, 255), 1)
-    cv2.putText(frame, f"  X     : {coord_x:+.4f}",       (16, 52),  font, 0.48, (190, 255, 190), 1)
-    cv2.putText(frame, f"  Y     : {coord_y:+.4f}",       (16, 72),  font, 0.48, (190, 255, 190), 1)
-    cv2.putText(frame, f"  Theta : {hand_angle_deg:+.1f} deg", (16, 92), font, 0.48, (190, 255, 190), 1)
+    cv2.putText(frame, "3D HAND TRACKING (REAL-TIME Z)", (16, 30), font, 0.46, (0, 210, 255), 1)
+    cv2.putText(frame, f"  X     : {coord_x:+.4f}", (16, 52), font, 0.48, (190, 255, 190), 1)
+    cv2.putText(frame, f"  Y     : {coord_y:+.4f}", (16, 72), font, 0.48, (190, 255, 190), 1)
+    cv2.putText(frame, f"  RAW Z : {coord_z:+.4f}m", (16, 92), font, 0.48, (0, 255, 255), 1)
+    cv2.putText(frame, f"  Theta : {hand_angle_deg:+.1f} deg", (16, 112), font, 0.48, (190, 255, 190), 1)
     act_col = (0, 255, 70) if actuator_mode == "OPEN" else (30, 30, 255)
-    cv2.putText(frame, f"  ACT: {actuator_mode}",         (16, 118), font, 0.60, act_col, 2)
+    cv2.putText(frame, f"  ACT: {actuator_mode}", (16, 140), font, 0.60, act_col, 2)
 
     return frame
 
@@ -202,7 +187,7 @@ class HandTrackerNode(Node):
         super().__init__('hand_tracker')
 
         # Publishers
-        self.target_pub = self.create_publisher(Point, '/target_position', 10)
+        self.target_pub = self.create_publisher(Pose, '/target_position', 10)
         self.gripper_pub = self.create_publisher(String, '/gripper_cmd', 10)
 
         # Open camera
@@ -237,11 +222,13 @@ class HandTrackerNode(Node):
 
         # Calibration state
         self.angle_offset = 0.0
+        self.z_offset = 0.0
         self.calibrated = False
 
         # Tracking state
         self.frame_count = 0
         self.print_every = 15
+        self.filtered_z = 0.6  # Default mid-range 0.2 <-> 1.0
 
         # Run calibration phase (blocking) then start timer for tracking
         self._run_calibration()
@@ -277,10 +264,12 @@ class HandTrackerNode(Node):
             hand_detected = False
             raw_angle = 0.0
 
-            if result.hand_landmarks:
+            if result.hand_landmarks and result.hand_world_landmarks:
                 lm_list = result.hand_landmarks[0]
+                world_lm = result.hand_world_landmarks[0]
                 hand_detected = True
                 raw_angle = get_hand_angle(lm_list)
+                raw_z = world_lm[0].z
 
                 # Draw skeleton on mirrored view
                 mirrored = [NormalizedLandmark(x=1.0 - lm.x, y=lm.y, z=lm.z)
@@ -327,9 +316,10 @@ class HandTrackerNode(Node):
                 return
             if key == ord("c") and hand_detected:
                 self.angle_offset = raw_angle
+                self.z_offset = raw_z
                 self.calibrated = True
                 self.get_logger().info(
-                    f'Calibrated!  Angle offset = {math.degrees(self.angle_offset):+.1f} deg')
+                    f'Calibrated!  Angle offset = {math.degrees(self.angle_offset):+.1f} deg, Z offset = {self.z_offset:+.4f}')
                 self.get_logger().info('Tracking started.')
 
             # Quit if window closed
@@ -361,13 +351,27 @@ class HandTrackerNode(Node):
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         result   = landmarker.detect(mp_image)   # IMAGE mode — no timestamp
 
-        if result.hand_landmarks:
+        if result.hand_landmarks and result.hand_world_landmarks:
             lm_list = result.hand_landmarks[0]
+            world_lm = result.hand_world_landmarks[0]
 
             # Use mirrored X so coordinates match the displayed selfie view
             wrist_px = (1.0 - lm_list[0].x) * fw
             wrist_py = lm_list[0].y * fh
-            coord_x, coord_y = pixel_to_coord(wrist_px, wrist_py, fw, fh)
+            coord_x, coord_y, raw_z = pixel_to_coord_3d(wrist_px, wrist_py, world_lm, fw, fh)
+            
+            # Z Calibration & Mapping
+            # difference is between -0.03 (highest plane -> 1.0m) and +0.03 (lowest plane -> 0.2m)
+            diff_z = raw_z - self.z_offset
+            
+            # Linearly map diff_z from [-0.03, +0.03] to [1.0, 0.02]
+            # Center point is 0.51, range is +/- 0.49
+            mapped_z = 0.51 + (diff_z / 0.03) * (-0.49)
+            clamped_z = max(0.02, min(1.0, mapped_z))
+            
+            # Low-pass filter (15% new, 85% old)
+            self.filtered_z = (0.15 * clamped_z) + (0.85 * self.filtered_z)
+
             raw_angle = get_hand_angle(lm_list)
             # Apply calibration offset so neutral hand = 0 degrees
             hand_angle = raw_angle - self.angle_offset
@@ -375,14 +379,17 @@ class HandTrackerNode(Node):
             actuator = get_actuator_mode(lm_list, fw, fh)
 
             display_frame = annotate_frame(
-                frame, lm_list, coord_x, coord_y, hand_angle_deg, actuator
+                frame, lm_list, coord_x, coord_y, self.filtered_z, hand_angle_deg, actuator
             )
 
             # --- Publish target position ---
-            target_msg = Point()
-            target_msg.x = float(coord_x)
-            target_msg.y = float(coord_y)
-            target_msg.z = float(hand_angle)   # hand angle in radians
+            target_msg = Pose()
+            target_msg.position.x = float(coord_x)
+            target_msg.position.y = float(coord_y)
+            target_msg.position.z = float(self.filtered_z)
+            
+            # Pack hand_angle directly into orientation.w since custom 3D logic
+            target_msg.orientation.w = float(hand_angle)
             self.target_pub.publish(target_msg)
 
             # --- Publish gripper command ---
@@ -393,7 +400,7 @@ class HandTrackerNode(Node):
             if self.frame_count % self.print_every == 0:
                 self.get_logger().info(
                     f"Frame {self.frame_count:>6}  "
-                    f"X={coord_x:+.4f}  Y={coord_y:+.4f}  "
+                    f"X={coord_x:+.4f}  Y={coord_y:+.4f}  Z={self.filtered_z:+.4f} "
                     f"Theta={hand_angle_deg:+.1f}  ACT={actuator}")
         else:
             # No hand — show mirrored live feed with message
