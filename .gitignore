@@ -1,0 +1,22 @@
+# Colcon build artifacts
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# MediaPipe model (auto-downloaded at runtime)
+*.task
+
+# Third-party dependencies (clone separately)
+src/idyntree/
+
+# OS
+.DS_Store
+*.swp
+*.swo
+*~
