@@ -71,7 +71,7 @@ def generate_launch_description():
     spawn_controller = launch_ros.actions.Node(
         package="controller_manager",
         executable="spawner",
-        arguments=["joint_group_position_controller"],
+        arguments=["joint_group_effort_controller"],
         output="screen",
     )
     spawn_joint_state_broadcaster = launch_ros.actions.Node(

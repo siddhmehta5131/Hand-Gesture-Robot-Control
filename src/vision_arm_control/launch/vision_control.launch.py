@@ -23,7 +23,7 @@ def generate_launch_description():
         output='screen'
     )
 
-    # 3. Start the IK controller. 
+    # 3. Start the IK + PD torque controller. 
     # We use a 3 second delay to ensure Gazebo is fully spawned before throwing targets at it!
     panda_controller_node = Node(
         package='vision_arm_control',
@@ -53,20 +53,7 @@ def generate_launch_description():
         )]
     )
 
-    # 5. Start the grasp manager (handles grasping for position-controlled arm)
-    grasp_manager_node = Node(
-        package='vision_arm_control',
-        executable='grasp_manager',
-        name='grasp_manager',
-        output='screen'
-    )
-
-    delayed_grasp_manager = TimerAction(
-        period=5.0,
-        actions=[grasp_manager_node]
-    )
-
-    # 6. Start PlotJuggler (delayed slightly to ensure Gazebo is fully up)
+    # 5. Start PlotJuggler (delayed slightly to ensure Gazebo is fully up)
     layout_path = os.path.join(get_package_share_directory('vision_arm_control'), 'launch', 'layout.xml')
     plotjuggler_node = Node(
         package='plotjuggler',
@@ -80,11 +67,13 @@ def generate_launch_description():
         actions=[plotjuggler_node]
     )
 
+    # NOTE: grasp_manager is no longer needed — effort control enables
+    # physics-based grasping through friction forces.
+
     return LaunchDescription([
         gazebo_launch,
         hand_tracker_node,
         delayed_controller,
         spawn_box,
-        delayed_grasp_manager,
         delayed_plotjuggler
     ])
